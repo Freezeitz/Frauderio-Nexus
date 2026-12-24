@@ -1,186 +1,143 @@
+
 # Frauderio Nexus
 
-Frauderio Nexus is a financial transaction monitoring and investigation application. It combines transaction classification, account-specific anomaly features, network relationships and security-event analysis. Analysts can inspect a payment, follow connected accounts, open a case and record an outcome. Financial records and model decisions persist in a relational database.
+Frauderio Nexus is a machine learning project for detecting suspicious financial transactions and investigating why they were flagged.
 
-The interface uses a text wordmark, warm neutral surfaces, compact ledgers and restrained teal accents. There are no chatbot panels, decorative AI logos, glowing gradients or oversized risk gauges.
+A payment can look normal on its own but unusual in context: the amount might be much higher than the account's usual spending, the device might be new, or several accounts might share the same device. The project combines these signals into a risk score and gives an analyst a way to review the transaction, inspect related activity and record a decision.
 
-## What is included
+It uses synthetic data for training and demonstration. The results are useful for comparing the models, but they do not establish how well the system would perform on real banking data.
 
-- React/TypeScript application: overview, transaction ledger, assessment form, transaction detail, account histories, network explorer, alerts, investigations, model evaluation, monitoring, staff administration and audit history.
-- Staff account creation, sign-in and sign-out. Argon2 password hashes, opaque HTTP-only session cookies, server-side session revocation, CSRF verification and role checks.
-- Customer account creation. Staff users and customer financial accounts are separate records.
-- Persistent incoming and outgoing account transactions, historical predictions, device associations, security events, analyst feedback, case notes and evidence links.
-- Four scoring signals: LightGBM transaction classifier, Isolation Forest behavioural percentile, LightGBM network-feature classifier and HMM likelihood plus temporal-feature classifier. A logistic stacking model is calibrated on a separate holdout partition.
-- Native LightGBM TreeSHAP decision factors, hypothetical amount/device sensitivity analysis and optional DiCE experiments.
-- NetworkX relationship graph and shared-device community detection, with a Cytoscape explorer. Communities are candidates for investigation, not confirmed fraud rings.
-- PostgreSQL configuration, SQLAlchemy models, Alembic migration, SQLite offline demonstration, synthetic data tools, automated tests and setup scripts. No Docker required.
+## How it works
 
-## Quick start on Windows
+When a transaction is recorded, the backend builds features from the account's history and the information available at that time. These include spending patterns, recent transaction frequency, device and location changes, and security events such as failed OTP attempts.
 
-Install Python 3.11 or 3.12 and Node.js 22.12+ (or supported Node 20.19+). Extract the ZIP into a regular folder. Double-click `start.bat`, then open **http://localhost:8000**.
+The scoring pipeline uses:
 
-The ZIP includes a compiled frontend, trained demonstration model and a SQLite dataset with 80 customer accounts and 500 transactions, with no staff accounts. Create your own staff account on the sign-in screen. Registration always grants the analyst role. No default password is shipped. The first launch installs Python dependencies and therefore requires an internet connection.
+- **LightGBM** to classify transactions using their amount and account context.
+- **Isolation Forest** to identify unusual behaviour relative to the account.
+- **A second LightGBM model** to score network features, including shared devices and receiver activity.
+- **A Hidden Markov Model and temporal classifier** to use recent security-event patterns.
 
-To give your own account administrative access, stop the server or use another terminal in the extracted folder:
+A logistic stacking model combines the outputs, followed by calibration. The application displays the result as a score from 0 to 1000. Higher-risk transactions enter the alert queue for review.
+
+SHAP explanations show which features influenced the transaction classifier. They explain that individual model, rather than the final combined score. The sequence model currently uses event sequences reconstructed from counts, so it does not capture every possible ordering of events.
+
+Evaluation results are stored in `model_artifacts/metrics.json` and displayed on the Models page. Training, stacking, calibration and evaluation use separate data partitions.
+
+## Using the application
+
+You can record transactions with new or saved accounts, merchants and devices. Each account has its own transaction history. From a flagged transaction, you can inspect its score and explanation, explore account connections, open an investigation and add notes or feedback.
+
+The network view shows connections worth investigating. A shared device or merchant is not, by itself, proof of fraud. The application records review decisions; it does not move money or block real payments.
+
+Each organisation has a separate workspace. A new user can create an organisation or join an existing one with an invitation.
+
+| Role | Access |
+|---|---|
+| Analyst | Investigate assigned accounts and cases, review alerts, and add notes and feedback. |
+| Supervisor | Review the organisation's records, assign work, close cases, export transactions and run monitoring checks. |
+| Admin | Supervisor access, plus member invitations, role management and risk settings. |
+
+Choose Admin when setting up a new organisation. That role applies only to the new workspace. To join another organisation, use the email and role specified in its invitation. Invitations expire after seven days and can be used once. Each email belongs to one workspace in this version.
+
+## Stack
+
+- **ML and analysis:** Python, scikit-learn, LightGBM, hmmlearn and NetworkX
+- **Backend:** FastAPI, SQLAlchemy and Alembic
+- **Frontend:** React, TypeScript and Vite, with Plotly charts and Cytoscape graphs
+- **Database:** SQLite for local use, PostgreSQL for deployment
+
+## Run locally
+
+Use Python 3.11 or 3.12 and Node.js 22.12 or later.
+
+On Windows, open a terminal in the project folder containing `manage.py` and run:
 
 ```powershell
-.venv\Scripts\python.exe manage.py promote your@email.com admin
+.\start.bat
 ```
 
-Sign in again. The **Users** page displays staff accounts and sessions. The **Audit history** page records sign-in, sign-out and operational actions. You can inspect the same rows with DB Browser for SQLite, or pgAdmin/DBeaver when using PostgreSQL. Passwords are stored as hashes and cannot be read back.
+The script installs Python dependencies, runs database migrations, trains the demonstration model if it is missing, and builds the frontend if no build exists. Then open **http://localhost:8000**.
 
-On macOS/Linux use `bash start.sh`. LightGBM on macOS may require `brew install libomp`. Never double-click the HTML file; the interface requires the running API.
+SQLite is used when `DATABASE_URL` is not set. You do not need PostgreSQL for the local demo. On macOS or Linux, use `bash start.sh`.
 
-## PostgreSQL setup
+After changing frontend code, rebuild it explicitly. Run npm commands inside `frontend`, where `package.json` is located:
 
-PostgreSQL is the deployment database. SQLite is the supplied offline convenience mode, selected only when `DATABASE_URL` is absent.
-
-1. Create a database named `frauderio` using pgAdmin or `createdb frauderio`.
-2. Copy `.env.example` to `.env` and set the PostgreSQL username/password.
-3. In an activated virtual environment, run:
-
-```bash
-pip install -r requirements.txt
-python manage.py init
-python manage.py seed --accounts 80 --transactions 1000
-python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```powershell
+cd frontend
+npm ci
+npm run build
+cd ..
+.\start.bat
 ```
 
-Use `postgresql+psycopg://USER:PASSWORD@localhost:5432/frauderio`. Hosted PostgreSQL normally needs `?sslmode=require`. Keep `.env` private. Initialization uses Alembic and preserves existing records. Seeding refuses to overwrite an existing customer dataset. Staff accounts are created through registration, not the seeder.
-
-## Development
-
-Backend from the project root:
+For development, run the backend and frontend in separate terminals after completing the initial setup:
 
 ```bash
+# Project folder, with the Python virtual environment activated
 python -m uvicorn backend.main:app --reload --port 8000
 ```
 
-Frontend from `frontend/`:
-
 ```bash
-npm ci
+# frontend folder
 npm run dev
 ```
 
-Open `http://localhost:5173`. Vite proxies `/api` to FastAPI. `npm run build` creates `frontend/dist`; FastAPI serves that folder on port 8000 for a single-origin local app. Hash routing supports reloads without a separate web-server rewrite.
+Open **http://localhost:5173** for the development frontend. API documentation is available at **http://localhost:8000/docs**.
 
-## A demonstration workflow
+## Database and deployment
 
-1. Register and sign in. Promote your user through the local management command if you need admin access.
-2. Open **Transactions** and inspect a record. Its score, feature snapshot, model version and explanation are persisted.
-3. Open its customer account to see both incoming and outgoing transactions, trusted devices and security events.
-4. Add a password-reset or failed-OTP event, then record a new transaction. Only information available before scoring enters the features.
-5. Inspect the two-hop network. Select an account node to open its record.
-6. Open a case from the transaction, add notes and record analyst feedback. Supervisors can close the case with a resolution.
-7. Inspect measured evaluation curves in **Models**. Supervisors can run a feature-distribution comparison in **System**.
-8. Sign out. The database session is revoked; replaying the cookie no longer authenticates.
+For PostgreSQL, set `DATABASE_URL` in your environment or a private `.env` file:
 
-Use the interactive API at `/docs` for catalogue creation, additional evidence links, CSV export and fraud-ring candidates. These endpoints enforce the same session and CSRF rules as the UI. For scripted writes, send the `csrf` field returned at login as `X-CSRF-Token`.
+```text
+DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST:5432/DATABASE
+```
 
-## Models and evidence
+Use the SSL settings required by your database host. Apply migrations before starting the API:
 
-| Layer | Implementation | Output |
-|---|---|---|
-| Transaction | LightGBM on amount ratio, device/location familiarity, velocity, account age, time and merchant context | Classifier probability |
-| Behaviour | Isolation Forest on account-relative features | Anomaly percentile; not a fraud probability |
-| Network | LightGBM on shared-device accounts, receiver count and velocity | Classifier probability |
-| Sequence | Categorical HMM on event categories plus LightGBM on counts and likelihood | Classifier probability |
-| Ensemble | Logistic stacking followed by logistic calibration | Combined probability, integer 0–1000 score |
+```bash
+python manage.py init
+```
 
-Training partitions are 55% base models, 17% ensemble, 13% calibration and 15% untouched evaluation. Ensemble inputs come from models that did not train on those rows. The bundled `model_artifacts/metrics.json` contains actual measurements. The UI displays those measurements, not illustrative performance numbers.
+The deployment setup uses Vercel for the frontend and Render for the Python API, with PostgreSQL for storage. Vercel's project root is `frontend`; its build command is `npm run build`, and its output directory is `dist`. The rewrite in `frontend/vercel.json` forwards `/api` requests to the backend.
 
-The training data is a reproducible synthetic feature benchmark with stochastic labels. The relational database seeder separately generates connected demo activity. **These are not a real bank dataset or a validated temporal fraud benchmark.** The sequence experiment currently reconstructs canonical event sequences from recent event counts; it does not learn every permutation of the raw event timeline. Network features use recorded historical associations; optional Node2Vec snapshot embeddings are an experiment rather than an input to the served score. The application deliberately does not claim verified fraud-type classification.
+On the backend, set `APP_ORIGIN` to the frontend URL and `COOKIE_SECURE=true` for HTTPS. `ALLOW_REGISTRATION` controls whether new users can register. The trained model must be available on the backend; if it is not included in the deployment, generate it during the build.
 
-Risk thresholds are initially 300 / 600 / 800. Administrators can version changes. Existing predictions retain the thresholds and tier effective when scored. A threshold is a review policy, not a verified fraud label. This application does not move funds, send OTPs or block banking accounts.
+For upgrades from the older shared-database version, follow [WORKSPACE_UPDATE.md](WORKSPACE_UPDATE.md). Back up the database first. Old financial records without verified workspace ownership are retained but hidden until their ownership is resolved. The migration has been tested on SQLite; verify it against a backup before applying it to a hosted PostgreSQL database.
 
-TreeSHAP values explain only the transaction model in **raw log-odds**. They are not contributions to the final calibrated ensemble probability. The scenario form recalculates modified features without changing original transactions or device trust.
+## Training and checks
 
-## Training and optional research
+From the project folder, with the Python environment activated:
 
 ```bash
 python manage.py train --rows 20000
-python -m data.generate --rows 200000
 python -m pytest -q
 ```
 
-Restart the API after replacing model artifacts. Do not load model files from untrusted sources; Joblib uses Python serialization.
+Restart the backend after replacing the model files. Only load model files you trust.
 
-For the broader Python library experiments from the project design:
-
-```bash
-pip install -r requirements-experiments.txt
-python -m training.experiments anomaly
-python -m training.experiments tune
-python -m training.experiments embeddings
-python -m training.experiments online
-python -m training.experiments counterfactual
-```
-
-These provide PyOD Isolation Forest/LOF comparison, Optuna tuning, Node2Vec biased random walks with Gensim skip-gram, River prequential anomaly evaluation and constrained DiCE counterfactuals. Results go to `model_artifacts/experiments`. They are explicit research jobs; they do not automatically update production decisions. `imbalanced-learn` is available for later controlled resampling comparisons; the default models preserve the original class distribution.
-
-## Verification
-
-The backend test suite checks authentication, logout revocation, disabled accounts, CSRF, role enforcement, transaction persistence, incoming account history, historical feature boundaries, case evidence, feedback and model output. The React application passes its TypeScript check and production build. A Chromium browser check covers registration, the ledger, transaction detail, case notes, network rendering, model evaluation, mobile layout and sign-out. All five optional research commands were also executed successfully.
-
-Run `python -m pytest -q` from the project root. To repeat the browser check, use a disposable copy of the seeded database because the check creates a user and a case. Start the API with that database, then run these commands from `frontend/`:
+To check the frontend and organisation workflow, run these from `frontend`:
 
 ```bash
-npm ci
+npm run build
 npx playwright install chromium
-node browser-check.mjs
+node workspace-check.mjs
 ```
 
-Local validation used SQLite. PostgreSQL and cloud hosting configuration are included but have not been exercised against a live database or deployment.
+The browser check uses a temporary database. Python must be on PATH, or the `PYTHON` environment variable must point to your virtual environment's interpreter.
 
-## Database model
+Additional experiments are in `training/experiments.py`: anomaly-model comparisons, hyperparameter tuning, graph embeddings, online anomaly detection and counterfactual explanations. Their dependencies are listed in `requirements-experiments.txt`. These experiments do not automatically replace the model used by the application. The embeddings experiment requires `EXPERIMENT_USER_EMAIL` to identify the workspace member whose graph access it should use.
 
-| Domain | Tables |
-|---|---|
-| Access | `users`, `sessions`, `audit_events` |
-| Financial records | `customer_accounts`, `transactions`, `merchants`, `beneficiaries`, `cards`, `ip_addresses` |
-| Account context | `devices`, `account_devices`, `account_events`, `behaviour_profiles` |
-| Decisions | `model_versions`, `model_predictions`, `decision_factors`, `risk_thresholds` |
-| Investigation | `alerts`, `cases`, `case_transactions`, `case_accounts`, `case_notes`, `analyst_feedback` |
-| Monitoring | `drift_measurements` |
-
-Financial amounts use `NUMERIC(16,2)`, not binary floating-point storage. Foreign keys enforce relationships. References and email addresses have unique constraints. Account/time indexes support history queries. A transaction and its prediction, factors and alert commit together. Incoming transactions appear on the receiver's account history. Stored timestamps use UTC; the interface converts them to local time.
-
-User roles are constrained directly on `users` because each user has one role. Analysts share the institution's customer dataset. This is an internal investigation tool, not a consumer banking portal with private per-login wallets. Every customer still has an independent transaction history.
-
-Example SQL for inspecting records:
-
-```sql
-SELECT id, name, email, role, active, last_login_at FROM users;
-SELECT id, user_id, created_at, expires_at, revoked_at FROM sessions;
-SELECT reference, account_id, receiver_id, amount, occurred_at
-FROM transactions WHERE account_id = 1 OR receiver_id = 1
-ORDER BY occurred_at DESC;
-SELECT * FROM audit_events ORDER BY created_at DESC;
-```
-
-## Deployment
-
-For a full deployment, use PostgreSQL and a Python host for the API. `render.yaml` provides the API service configuration. Upload the trusted model artifacts alongside the code. Run migrations before serving requests. Set `COOKIE_SECURE=true` and `APP_ORIGIN` to your actual frontend HTTPS origin.
-
-For Vercel, use `frontend` as the project root, `npm run build` as the build command and `dist` as the output directory. Copy `vercel.json.example` to `vercel.json` and replace `YOUR-API-HOST`. The `/api` reverse proxy keeps browser authentication same-origin. Verify that the chosen proxy preserves cookies. Do not put PyTorch or the training workflow in Vercel functions. This configuration is provided but has not been deployed to a live cloud account.
-
-Public registration is included as requested. Turn `ALLOW_REGISTRATION=false` when opening a deployment that contains non-demo data. The current per-process login throttle is suitable for a single local worker; multi-worker deployments need a shared rate-limit store. A public financial service would additionally need email verification, recovery, monitoring, backups and an operational security review.
-
-## Repository layout
+## Project structure
 
 ```text
-backend/              API, database models, domain services
-frontend/             React/TypeScript/CSS source and built application
-fraud_ml/             Four-signal training and inference pipeline
-training/             Optional comparative research jobs
-data/                 Synthetic feature generator
-migrations/           Alembic schema migration
-model_artifacts/      Trained demo model and measured evaluation
-tests/                Authentication, persistence and model tests
-manage.py             Migrate, train, seed and change staff roles
-start.bat / start.sh  Local startup helpers
+backend/          API, database models and access controls
+frontend/         React interface
+fraud_ml/         Model training and prediction
+training/         Optional ML experiments
+data/             Synthetic data generation
+migrations/       Database schema changes
+tests/            API, access-control and migration tests
+model_artifacts/  Saved model and evaluation results
+manage.py         Database setup, training and role management
 ```
-
-The original Frauderio application is not overwritten by this distribution. Frauderio Nexus is a standalone codebase.
-
